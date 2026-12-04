@@ -1,35 +1,26 @@
+
 import os
 import sqlite3
-import smtplib
 import random
+import requests
+from pathlib import Path
 from flask import Flask, render_template, request, redirect, url_for, session, jsonify
 from datetime import datetime, timedelta
 from werkzeug.security import generate_password_hash, check_password_hash
-
-from email.mime.text import MIMEText
-import requests
-import os
-from pathlib import Path
 from werkzeug.utils import secure_filename
-
-# Внутри функции обработки запроса:
-file = request.files['file']
-if file and allowed_file(file.filename):
-    filename = secure_filename(file.filename) # <-- Обязательно!
-    file.save(os.path.join(UPLOAD_FOLDER, filename))
+from email.mime.text import MIMEText
 
 UPLOAD_FOLDER = 'static/uploads'
-# Создаем папку, если её нет
-Path(UPLOAD_FOLDER).mkdir(parents=True, exist_ok=True)
+Path(UPLOAD_FOLDER).mkdir(parents=True, exist_ok=True)  # папка создастся сама при старте
 
 app = Flask(__name__)
 app.secret_key = os.environ.get("SECRET_KEY", "лбьенre34nmk231")
 
-# --- База данных: храним в постоянной папке /data, если она доступна ---
+# --- База данных ---
 if os.path.isdir("/data") and os.access("/data", os.W_OK):
     DB_PATH = "/data/shop.db"
 else:
-    DB_PATH = "shop.db"  # локальный запасной вариант (на твоём компьютере)
+    DB_PATH = "shop.db"
 
 UPLOAD_FOLDER = "static/uploads"
 SMTP_HOST = os.environ.get("SMTP_HOST", "smtp.gmail.com")
