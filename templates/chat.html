@@ -25,15 +25,15 @@
             <div id="messages"
                  style="display: flex; flex-direction: column; gap: 8px; margin-bottom: 15px; max-height: 60vh; overflow-y: auto; width: 100%; box-sizing: border-box;"></div>
 
-            <!-- Единая форма: текст + фото -->
-            <form action="/send" method="POST" enctype="multipart/form-data"
+            <!-- Единая форма: текст + файл -->
+            <form id="send-form" method="POST" enctype="multipart/form-data"
                   style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
                 <input type="hidden" name="recipient" value="{{ other }}">
                 <input type="text" name="text" id="text" placeholder="Сообщение..." autocomplete="off"
                        style="flex: 1; padding: 10px; background-color: rgb(48, 48, 48); color: white; border: none; border-radius: 6px; min-width: 0;">
                 <label style="padding: 10px 14px; background-color: rgb(48, 48, 48); color: white; border-radius: 6px; cursor: pointer;">
-                    📷 Фото
-                    <input type="file" name="photo" accept="image/*" style="display: none;"
+                    📎 Прикрепить
+                    <input type="file" name="photo" style="display: none;"
                            onchange="document.getElementById('file-name').textContent = this.files[0] ? this.files[0].name : '';">
                 </label>
                 <span id="file-name" style="color: gray; font-size: 12px;"></span>
@@ -45,11 +45,26 @@
 
             <script>
                 const me = "{{ me }}";
+                const box = document.getElementById('messages');
+
+                // Запоминаем последнее состояние, чтобы не перерисовывать чат зря
+                loadMessages.lastCount = -1;
+                loadMessages.lastTime = null;
 
                 async function loadMessages() {
                     const response = await fetch('/api/messages/{{ other }}');
                     const data = await response.json();
-                    const box = document.getElementById('messages');
+
+                    // Ничего не изменилось — выходим, не трогая прокрутку
+                    const lastTime = data.length ? data[data.length - 1].time : null;
+                    if (data.length === loadMessages.lastCount && lastTime === loadMessages.lastTime) return;
+                    loadMessages.lastCount = data.length;
+                    loadMessages.lastTime = lastTime;
+
+                    // Запоминаем позицию ДО перерисовки
+                    const wasAtBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 50;
+                    const oldScrollTop = box.scrollTop;
+
                     box.innerHTML = '';
                     if (data.length === 0) {
                         const p = document.createElement('p');
@@ -83,7 +98,6 @@
 
                         div.appendChild(label);
 
-                        // Текст — только если он есть
                         if (msg.text) {
                             const textDiv = document.createElement('div');
                             textDiv.textContent = msg.text;
@@ -91,7 +105,6 @@
                             div.appendChild(textDiv);
                         }
 
-                        // Фото — если оно есть в сообщении
                         if (msg.photo) {
                             const img = document.createElement('img');
                             img.src = '/static/' + msg.photo;
@@ -105,8 +118,32 @@
 
                         box.appendChild(div);
                     }
-                    box.scrollTop = box.scrollHeight;
+
+                    // Если читал историю — остаёмся на месте, иначе едем вниз
+                    if (wasAtBottom) {
+                        box.scrollTop = box.scrollHeight;
+                    } else {
+                        box.scrollTop = oldScrollTop;
+                    }
                 }
+
+                // Отправка без перезагрузки страницы
+                document.getElementById('send-form').addEventListener('submit', async (e) => {
+                    e.preventDefault();
+                    const form = e.target;
+                    const text = form.text.value.trim();
+                    const hasFile = form.photo.files.length > 0;
+                    if (!text && !hasFile) return; // пустое не отправляем
+
+                    await fetch('/send', { method: 'POST', body: new FormData(form) });
+
+                    form.text.value = '';
+                    form.photo.value = '';
+                    document.getElementById('file-name').textContent = '';
+
+                    loadMessages.lastCount = -1; // форсим обновление
+                    loadMessages();
+                });
 
                 loadMessages();
                 setInterval(loadMessages, 2000);
