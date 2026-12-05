@@ -106,15 +106,36 @@
                         }
 
                         if (msg.photo) {
-                            const img = document.createElement('img');
-                            img.src = '/static/' + msg.photo;
-                            img.alt = 'Фото';
-                            img.style.maxWidth = '250px';
-                            img.style.borderRadius = '8px';
-                            img.style.marginTop = '5px';
-                            img.style.display = 'block';
-                            div.appendChild(img);
+                            const ext = msg.photo.split('.').pop().toLowerCase();
+                            const imageExts = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'];
+
+                            if (imageExts.includes(ext)) {
+                                // Картинки показываем как раньше
+                                const img = document.createElement('img');
+                                img.src = '/static/' + msg.photo;
+                                img.alt = 'Фото';
+                                img.style.maxWidth = '250px';
+                                img.style.borderRadius = '8px';
+                                img.style.marginTop = '5px';
+                                img.style.display = 'block';
+                                div.appendChild(img);
+                            } else {
+                            // Остальные файлы — кликабельной плашкой со скачиванием
+                             const link = document.createElement('a');
+                                link.href = '/static/' + msg.photo;
+                                link.download = msg.photo.split('/').pop();
+                                link.textContent = '📎 ' + ext.toUpperCase() + ' — скачать файл';
+                                link.style.color = 'rgb(150, 200, 255)';
+                                link.style.textDecoration = 'none';
+                                link.style.display = 'inline-block';
+                                link.style.marginTop = '5px';
+                                link.style.padding = '6px 10px';
+                                link.style.backgroundColor = 'rgba(0, 0, 0, 0.3)';
+                                link.style.borderRadius = '6px';
+                                div.appendChild(link);
+                            }
                         }
+
 
                         box.appendChild(div);
                     }
