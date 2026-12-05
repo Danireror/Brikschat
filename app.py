@@ -97,46 +97,35 @@ def get_db():
 import os
 import requests
 
+import smtplib
+from email.mime.text import MIMEText
+from email.header import Header
+
 def send_code_email(to_email, code):
-    import requests
+    host = os.environ.get("SMTP_HOST", "smtp.yandex.ru")
+    port = int(os.environ.get("SMTP_PORT", "465"))
+    user = os.environ.get("SMTP_USER", "")
+    password = os.environ.get("SMTP_PASS", "")
 
-    api_key = os.environ.get('UNISENDER_API_KEY')
-    sender = os.environ.get('SMTP_USER', '')
+    print(f"=== ПОЧТА: отправка кода на {to_email} через {host} ===")
 
-    print(f"=== ПОЧТА: начата отправка на {to_email} ===")
-
-    if not api_key:
-        print("=== ОШИБКА: UNISENDER_API_KEY не задан ===")
+    if not user or not password:
+        print("=== ОШИБКА: SMTP_USER ИЛИ SMTP_PASS НЕ ЗАДАНЫ ===")
         return False
+
+    msg = MIMEText(f"Твой код: {code}\n\nКод действует 10 минут.", "plain", "utf-8")
+    msg["Subject"] = Header("Код подтверждения BricksChat", "utf-8")
+    msg["From"] = user
+    msg["To"] = to_email
 
     try:
-        resp = requests.post(
-            "https://api.unisender.com/ru/api/sendEmail",
-            data={
-                "api_key": api_key,
-                "email": to_email,
-                "sender_name": "BricksChat",
-                "sender_email": sender,
-                "subject": "Код подтверждения BricksChat",
-                "body": f"Твой код: {code}\n\nКод действует 10 минут.",
-            },
-            timeout=10,
-        )
-        # Разбираем JSON — статус 200 обманчив
-        try:
-            data = resp.json()
-        except Exception:
-            print(f"=== ОШИБКА UNISENDER (не JSON): {resp.status_code} {resp.text} ===")
-            return False
-
-        if "result" in data:
-            print(f"=== УСПЕХ: письмо принято, email_id = {data['result'].get('email_id')} ===")
-            return True
-        print(f"=== ОТКАЗ UNISENDER: {data} ===")
-        return False
-
+        with smtplib.SMTP_SSL(host, port, timeout=15) as server:
+            server.login(user, password)
+            server.send_message(msg)
+        print(f"=== УСПЕХ: письмо реально отправлено на {to_email} ===")
+        return True
     except Exception as e:
-        print(f"=== КРИТИЧЕСКАЯ ОШИБКА СЕТИ: {e} ===")
+        print(f"=== ОШИБКА SMTP: {e} ===")
         return False
 
 
