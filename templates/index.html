@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <title>Brikschats</title>
+    <style>
+        body { font-family: sans-serif; max-width: 700px; margin: 20px auto; }
+        .message { border: 1px solid #ddd; border-radius: 8px; padding: 10px; margin: 8px 0; }
+        .message img { max-width: 100%; border-radius: 8px; }
+        .msg-meta { color: #888; font-size: 12px; }
+        form { display: flex; gap: 8px; margin-top: 20px; flex-wrap: wrap; }
+        input[type=text] { flex: 1; padding: 8px; }
+    </style>
+</head>
+<body>
+    <h1>Brikschats</h1>
+
+    {% for username, text, photo_path, created_at in messages %}
+        <div class="message">
+            <div class="msg-meta">{{ username }} · {{ created_at }}</div>
+            {% if text %}<p>{{ text }}</p>{% endif %}
+            {% if photo_path %}
+                <img src="/static/{{ photo_path }}" alt="Фото">
+            {% endif %}
+        </div>
+    {% endfor %}
+
+    <form action="/send" method="POST" enctype="multipart/form-data">
+        <input type="text" name="username" placeholder="Имя" required>
+        <input type="text" name="message" placeholder="Сообщение...">
+        <input type="file" name="photo" accept="image/*">
+        <button type="submit">Отправить</button>
+    </form>
+</body>
+</html>
