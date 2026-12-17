@@ -327,6 +327,7 @@ def profile():
 @app.route('/verify/email', methods=['POST'])
 def request_code():
     print("=== ЗАПРОС ПРИШЁЛ НА /verify/email ===")
+    print("BRICKSCHAT EMAIL DEBUG V2", flush=True)
 
     if 'username' not in session:
         print("=== СЕССИИ НЕТ — ПЕРЕБРАСЫВАЕТ НА ЛОГИН ===")
