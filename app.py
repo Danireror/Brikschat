@@ -3,6 +3,7 @@ import os
 import sqlite3
 import random
 import hmac
+import secrets
 import requests
 from pathlib import Path
 from flask import Flask, render_template, request, redirect, url_for, session, jsonify
@@ -72,6 +73,23 @@ def init_db():
             UNIQUE(email)
         )
     """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS pending_registrations (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            token TEXT UNIQUE NOT NULL,
+            username TEXT NOT NULL,
+            password_hash TEXT NOT NULL,
+            email TEXT,
+            code TEXT,
+            code_expires_at TEXT,
+            created_at TEXT NOT NULL
+        )
+    """)
+    # Удаляем незавершённые регистрации старше 24 часов.
+    cursor.execute(
+        "DELETE FROM pending_registrations WHERE created_at < ?",
+        ((datetime.now() - timedelta(hours=24)).strftime('%Y-%m-%d %H:%M:%S'),)
+    )
     conn.commit()
 
     # Добавляем колонки, если база существовала раньше
@@ -179,28 +197,43 @@ def handle_register():
         return redirect(url_for('show_register', error='1'))
 
     conn = get_db()
-    cursor = conn.cursor()
-    cursor.execute("SELECT 1 FROM users WHERE username = ?", (username,))
-    exists = cursor.fetchone()
-    conn.close()
+    try:
+        cursor = conn.cursor()
+        cursor.execute("SELECT 1 FROM users WHERE username = ?", (username,))
+        if cursor.fetchone():
+            return redirect(url_for('show_register', error='1'))
 
-    if exists:
+        cursor.execute("SELECT 1 FROM pending_registrations WHERE username = ?", (username,))
+        if cursor.fetchone():
+            cursor.execute("DELETE FROM pending_registrations WHERE username = ?", (username,))
+
+        token = secrets.token_urlsafe(32)
+        cursor.execute(
+            "INSERT INTO pending_registrations (token, username, password_hash, created_at) VALUES (?, ?, ?, ?)",
+            (token, username, generate_password_hash(password), datetime.now().strftime('%Y-%m-%d %H:%M:%S'))
+        )
+        conn.commit()
+    except sqlite3.IntegrityError:
+        conn.rollback()
         return redirect(url_for('show_register', error='1'))
+    finally:
+        conn.close()
 
-    # До подтверждения email пользователь в SQLite НЕ создаётся.
-    session.clear()
-    session['pending_registration'] = {
-        'username': username,
-        'password_hash': generate_password_hash(password)
-    }
-    return redirect(url_for('verify_page'))
+    print(f"=== REGISTRATION PENDING CREATED: {username} ===", flush=True)
+    return redirect(url_for('verify_page', token=token))
 
 
-@app.route('/verify')
-def verify_page():
-    if 'pending_registration' not in session:
-        return redirect(url_for('show_register'))
-    return render_template('verify.html', sent=False, error=None, email='')
+@app.route('/verify/<token>')
+def verify_page(token):
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("SELECT email, code FROM pending_registrations WHERE token = ?", (token,))
+    row = cursor.fetchone()
+    conn.close()
+    if not row:
+        return redirect(url_for('show_register', error='1'))
+    email, code = row
+    return render_template('verify.html', token=token, sent=bool(code), error=None, email=email or '')
 
 
 @app.route('/chat')
@@ -331,95 +364,124 @@ def profile():
 
 @app.route('/verify/email', methods=['POST'])
 def request_code():
-    pending = session.get('pending_registration')
-    if not pending:
+    token = request.form.get('registration_token', '').strip()
+    print(f"=== VERIFY EMAIL REQUEST RECEIVED; TOKEN PRESENT: {bool(token)} ===", flush=True)
+    if not token:
         return redirect(url_for('show_register'))
-
-    email = request.form.get('email', '').strip().lower()
-    if not email or '@' not in email:
-        return render_template('verify.html', email=email, sent=False,
-                               error='Введи корректный адрес электронной почты')
 
     conn = get_db()
     cursor = conn.cursor()
+    cursor.execute("SELECT username FROM pending_registrations WHERE token = ?", (token,))
+    pending = cursor.fetchone()
+    if not pending:
+        conn.close()
+        print("=== VERIFY EMAIL ERROR: PENDING REGISTRATION NOT FOUND ===", flush=True)
+        return redirect(url_for('show_register', error='1'))
+
+    email = request.form.get('email', '').strip().lower()
+    if not email or '@' not in email:
+        conn.close()
+        return render_template('verify.html', token=token, email=email, sent=False,
+                               error='Введи корректный адрес электронной почты')
+
     cursor.execute("SELECT 1 FROM users WHERE lower(email) = ?", (email,))
     email_exists = cursor.fetchone()
-    conn.close()
     if email_exists:
-        return render_template('verify.html', email=email, sent=False,
+        conn.close()
+        return render_template('verify.html', token=token, email=email, sent=False,
                                error='Этот email уже используется другим аккаунтом')
 
-    code = str(random.randint(100000, 999999))
+    cursor.execute(
+        "SELECT 1 FROM pending_registrations WHERE lower(email) = ? AND token != ?",
+        (email, token)
+    )
+    email_pending = cursor.fetchone()
+    if email_pending:
+        conn.close()
+        return render_template('verify.html', token=token, email=email, sent=False,
+                               error='Этот email уже используется в другой незавершённой регистрации')
+    conn.close()
+
+    code = str(secrets.randbelow(900000) + 100000)
     if not send_code_email(email, code):
-        return render_template('verify.html', email=email, sent=False,
+        return render_template('verify.html', token=token, email=email, sent=False,
                                error='Не удалось отправить письмо. Попробуй позже.')
 
     expires = (datetime.now() + timedelta(minutes=10)).strftime('%Y-%m-%d %H:%M:%S')
     conn = get_db()
-    cursor = conn.cursor()
-    cursor.execute(
-        "INSERT OR REPLACE INTO email_codes (email, code, expires_at) VALUES (?, ?, ?)",
-        (email, code, expires)
-    )
-    conn.commit()
-    conn.close()
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            "UPDATE pending_registrations SET email = ?, code = ?, code_expires_at = ? WHERE token = ?",
+            (email, code, expires, token)
+        )
+        if cursor.rowcount != 1:
+            conn.rollback()
+            return redirect(url_for('show_register', error='1'))
+        conn.commit()
+    finally:
+        conn.close()
 
-    session['pending_email'] = email
-    return render_template('verify.html', email=email, sent=True, error=None)
+    print("=== VERIFICATION CODE SENT AND STORED ===", flush=True)
+    return render_template('verify.html', token=token, email=email, sent=True, error=None)
 
 
 @app.route('/verify/check', methods=['POST'])
 def check_code():
-    pending = session.get('pending_registration')
-    if not pending:
-        return redirect(url_for('show_register'))
-
+    token = request.form.get('registration_token', '').strip()
     email = request.form.get('email', '').strip().lower()
     code = request.form.get('code', '').strip()
-    if email != session.get('pending_email'):
-        return render_template('verify.html', email=email, sent=True,
-                               error='Запроси код для этого адреса ещё раз')
+    print(f"=== VERIFY CHECK RECEIVED; TOKEN PRESENT: {bool(token)} ===", flush=True)
 
     conn = get_db()
-    cursor = conn.cursor()
-    cursor.execute("SELECT code, expires_at FROM email_codes WHERE email = ?", (email,))
-    row = cursor.fetchone()
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT username, password_hash, email, code, code_expires_at "
+            "FROM pending_registrations WHERE token = ?",
+            (token,)
+        )
+        pending = cursor.fetchone()
+        if not pending:
+            conn.close()
+            return redirect(url_for('show_register', error='1'))
 
-    valid = False
-    if row:
+        username, password_hash, saved_email, saved_code, expires_at = pending
+        if not saved_email or email != saved_email or not saved_code or not expires_at:
+            return render_template('verify.html', token=token, email=saved_email or '', sent=True,
+                                   error='Запроси код для этого адреса ещё раз')
+
         try:
-            valid = hmac.compare_digest(row[0], code) and \
-                    datetime.strptime(row[1], '%Y-%m-%d %H:%M:%S') > datetime.now()
+            valid = hmac.compare_digest(saved_code, code) and \
+                    datetime.strptime(expires_at, '%Y-%m-%d %H:%M:%S') > datetime.now()
         except (TypeError, ValueError):
             valid = False
 
-    if not valid:
-        conn.close()
-        return render_template('verify.html', email=email, sent=True,
-                               error='Неверный или устаревший код')
+        if not valid:
+            return render_template('verify.html', token=token, email=saved_email, sent=True,
+                                   error='Неверный или устаревший код')
 
-    # Создаём аккаунт только после успешной проверки кода.
-    cursor.execute("SELECT 1 FROM users WHERE username = ?", (pending['username'],))
-    if cursor.fetchone():
-        cursor.execute("DELETE FROM email_codes WHERE email = ?", (email,))
+        cursor.execute("SELECT 1 FROM users WHERE username = ? OR lower(email) = ?", (username, saved_email))
+        if cursor.fetchone():
+            return render_template('verify.html', token=token, email=saved_email, sent=True,
+                                   error='Имя пользователя или email уже заняты. Начни регистрацию заново.')
+
+        cursor.execute(
+            "INSERT INTO users (username, password, email) VALUES (?, ?, ?)",
+            (username, password_hash, saved_email)
+        )
+        cursor.execute("DELETE FROM pending_registrations WHERE token = ?", (token,))
         conn.commit()
+    except sqlite3.IntegrityError:
+        conn.rollback()
+        return render_template('verify.html', token=token, email=email, sent=True,
+                               error='Аккаунт с такими данными уже существует')
+    finally:
         conn.close()
-        session.pop('pending_registration', None)
-        session.pop('pending_email', None)
-        return redirect(url_for('show_register', error='1'))
 
-    cursor.execute(
-        "INSERT INTO users (username, password, email) VALUES (?, ?, ?)",
-        (pending['username'], pending['password_hash'], email)
-    )
-    cursor.execute("DELETE FROM email_codes WHERE email = ?", (email,))
-    conn.commit()
-    conn.close()
-
-    username = pending['username']
     session.clear()
     session['username'] = username
-    print(f"=== EMAIL ПОДТВЕРЖДЁН, АККАУНТ СОЗДАН: {username} ===", flush=True)
+    print(f"=== EMAIL VERIFIED; ACCOUNT CREATED: {username} ===", flush=True)
     return redirect(url_for('profile'))
 
 

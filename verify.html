@@ -23,13 +23,15 @@
         {% if sent %}
             <p class="info">Код отправлен на {{ email }}. Проверь почту и папку «Спам».</p>
             <form action="/verify/check" method="POST">
+                <input type="hidden" name="registration_token" value="{{ token }}">
                 <input type="hidden" name="email" value="{{ email }}">
                 <input type="text" name="code" placeholder="Код из письма" required>
                 <button type="submit">Подтвердить</button>
             </form>
         {% else %}
             <form action="/verify/email" method="POST">
-                <input type="email" name="email" placeholder="Твоя почта" required>
+                <input type="hidden" name="registration_token" value="{{ token }}">
+                <input type="email" name="email" value="{{ email }}" placeholder="Твоя почта" required>
                 <button type="submit">Получить код</button>
             </form>
         {% endif %}
