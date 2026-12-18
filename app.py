@@ -2,6 +2,7 @@
 import os
 import sqlite3
 import random
+import hmac
 import requests
 from pathlib import Path
 from flask import Flask, render_template, request, redirect, url_for, session, jsonify
@@ -131,12 +132,6 @@ def send_code_email(to_email, code):
 
 init_db()
 
-@app.route('/test_email')
-def test_email():
-    print("=== ДИАГНОСТИКА: маршрут /test_email РАБОТАЕТ ===")
-    ok = send_code_email("danireror@yourmail.com", "111111")  # подставь свою почту
-    return f"Код отправки: {'OK' if ok else 'FAIL'} — смотри логи Amvera"
-
 @app.route('/')
 def home():
     if 'username' in session:
@@ -177,31 +172,34 @@ def show_register():
 
 @app.route('/submit-register', methods=['POST'])
 def handle_register():
-    username = request.form.get('username')
-    password = request.form.get('password')
+    username = request.form.get('username', '').strip()
+    password = request.form.get('password', '')
+
+    if not username or not password:
+        return redirect(url_for('show_register', error='1'))
 
     conn = get_db()
     cursor = conn.cursor()
-
-    cursor.execute("SELECT * FROM users WHERE username = ?", (username,))
-    if cursor.fetchone():
-        conn.close()
-        return redirect(url_for('show_register', error='1'))
-
-    hashed_password = generate_password_hash(password)
-    cursor.execute("INSERT INTO users (username, password) VALUES (?, ?)", (username, hashed_password))
-    conn.commit()
+    cursor.execute("SELECT 1 FROM users WHERE username = ?", (username,))
+    exists = cursor.fetchone()
     conn.close()
 
-    session['username'] = username
-    print(f"=== ЗАРЕГИСТРИРОВАН И ЗАЛОГИНЕН: {username} ===")
+    if exists:
+        return redirect(url_for('show_register', error='1'))
+
+    # До подтверждения email пользователь в SQLite НЕ создаётся.
+    session.clear()
+    session['pending_registration'] = {
+        'username': username,
+        'password_hash': generate_password_hash(password)
+    }
     return redirect(url_for('verify_page'))
 
 
 @app.route('/verify')
 def verify_page():
-    if 'username' not in session:
-        return redirect(url_for('show_login'))
+    if 'pending_registration' not in session:
+        return redirect(url_for('show_register'))
     return render_template('verify.html', sent=False, error=None, email='')
 
 
@@ -321,27 +319,42 @@ def api_messages(username):
 def profile():
     if 'username' not in session:
         return redirect(url_for('show_login'))
-    return render_template('profile.html', username=session['username'])
+
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("SELECT email FROM users WHERE username = ?", (session['username'],))
+    row = cursor.fetchone()
+    conn.close()
+    email = row[0] if row else None
+    return render_template('profile.html', username=session['username'], email=email)
 
 
 @app.route('/verify/email', methods=['POST'])
 def request_code():
-    print("=== ЗАПРОС ПРИШЁЛ НА /verify/email ===")
-    print("BRICKSCHAT EMAIL DEBUG V2", flush=True)
-
-    if 'username' not in session:
-        print("=== СЕССИИ НЕТ — ПЕРЕБРАСЫВАЕТ НА ЛОГИН ===")
-        return redirect(url_for('show_login'))
+    pending = session.get('pending_registration')
+    if not pending:
+        return redirect(url_for('show_register'))
 
     email = request.form.get('email', '').strip().lower()
     if not email or '@' not in email:
-        return redirect(url_for('verify_page'))
+        return render_template('verify.html', email=email, sent=False,
+                               error='Введи корректный адрес электронной почты')
+
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("SELECT 1 FROM users WHERE lower(email) = ?", (email,))
+    email_exists = cursor.fetchone()
+    conn.close()
+    if email_exists:
+        return render_template('verify.html', email=email, sent=False,
+                               error='Этот email уже используется другим аккаунтом')
 
     code = str(random.randint(100000, 999999))
-    print(f"СГЕНЕРИРОВАН КОД: {code} ДЛЯ {email}")
+    if not send_code_email(email, code):
+        return render_template('verify.html', email=email, sent=False,
+                               error='Не удалось отправить письмо. Попробуй позже.')
 
     expires = (datetime.now() + timedelta(minutes=10)).strftime('%Y-%m-%d %H:%M:%S')
-
     conn = get_db()
     cursor = conn.cursor()
     cursor.execute(
@@ -351,38 +364,63 @@ def request_code():
     conn.commit()
     conn.close()
 
-    if not SMTP_USER or not SMTP_PASS:
-        print("=== ОШИБКА: SMTP_USER ИЛИ SMTP_PASS НЕ ЗАДАНЫ В ПЕРЕМЕННЫХ ===")
-    else:
-        send_code_email(email, code)
-
-    return render_template('verify.html', email=email, sent=True)
+    session['pending_email'] = email
+    return render_template('verify.html', email=email, sent=True, error=None)
 
 
 @app.route('/verify/check', methods=['POST'])
 def check_code():
-    if 'username' not in session:
-        return redirect(url_for('show_login'))
+    pending = session.get('pending_registration')
+    if not pending:
+        return redirect(url_for('show_register'))
 
     email = request.form.get('email', '').strip().lower()
     code = request.form.get('code', '').strip()
+    if email != session.get('pending_email'):
+        return render_template('verify.html', email=email, sent=True,
+                               error='Запроси код для этого адреса ещё раз')
 
     conn = get_db()
     cursor = conn.cursor()
     cursor.execute("SELECT code, expires_at FROM email_codes WHERE email = ?", (email,))
     row = cursor.fetchone()
-    conn.close()
 
-    if row and row[0] == code and datetime.strptime(row[1], '%Y-%m-%d %H:%M:%S') > datetime.now():
-        conn = get_db()
-        cursor = conn.cursor()
-        cursor.execute("UPDATE users SET email = ? WHERE username = ?",
-                       (email, session['username']))
+    valid = False
+    if row:
+        try:
+            valid = hmac.compare_digest(row[0], code) and \
+                    datetime.strptime(row[1], '%Y-%m-%d %H:%M:%S') > datetime.now()
+        except (TypeError, ValueError):
+            valid = False
+
+    if not valid:
+        conn.close()
+        return render_template('verify.html', email=email, sent=True,
+                               error='Неверный или устаревший код')
+
+    # Создаём аккаунт только после успешной проверки кода.
+    cursor.execute("SELECT 1 FROM users WHERE username = ?", (pending['username'],))
+    if cursor.fetchone():
+        cursor.execute("DELETE FROM email_codes WHERE email = ?", (email,))
         conn.commit()
         conn.close()
-        return redirect(url_for('profile'))
+        session.pop('pending_registration', None)
+        session.pop('pending_email', None)
+        return redirect(url_for('show_register', error='1'))
 
-    return render_template('verify.html', email=email, error='Неверный или устаревший код')
+    cursor.execute(
+        "INSERT INTO users (username, password, email) VALUES (?, ?, ?)",
+        (pending['username'], pending['password_hash'], email)
+    )
+    cursor.execute("DELETE FROM email_codes WHERE email = ?", (email,))
+    conn.commit()
+    conn.close()
+
+    username = pending['username']
+    session.clear()
+    session['username'] = username
+    print(f"=== EMAIL ПОДТВЕРЖДЁН, АККАУНТ СОЗДАН: {username} ===", flush=True)
+    return redirect(url_for('profile'))
 
 
 @app.route('/logout')
