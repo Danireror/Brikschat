@@ -362,9 +362,9 @@ def profile():
     return render_template('profile.html', username=session['username'], email=email)
 
 
-@app.route('/verify/email', methods=['POST'])
-def request_code():
-    token = request.form.get('registration_token', '').strip()
+@app.route('/verify/<token>/email', methods=['POST'])
+def request_code(token):
+    token = (token or '').strip()
     print(f"=== VERIFY EMAIL REQUEST RECEIVED; TOKEN PRESENT: {bool(token)} ===", flush=True)
     if not token:
         return redirect(url_for('show_register'))
@@ -426,9 +426,9 @@ def request_code():
     return render_template('verify.html', token=token, email=email, sent=True, error=None)
 
 
-@app.route('/verify/check', methods=['POST'])
-def check_code():
-    token = request.form.get('registration_token', '').strip()
+@app.route('/verify/<token>/check', methods=['POST'])
+def check_code(token):
+    token = (token or '').strip()
     email = request.form.get('email', '').strip().lower()
     code = request.form.get('code', '').strip()
     print(f"=== VERIFY CHECK RECEIVED; TOKEN PRESENT: {bool(token)} ===", flush=True)
